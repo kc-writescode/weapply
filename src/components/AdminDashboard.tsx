@@ -279,17 +279,12 @@ export default function AdminDashboard() {
         <div className="container">
           <a href="/" className="logo">weapply<span className="logo-dot"></span></a>
           <div className="nav-cta">
-            <a href="/master" className="nav-link">Backups</a>
             <button type="button" className="btn btn-outline btn-sm" onClick={() => { void logout(); }}>Log out</button>
             <a href="/" className="nav-link">Back to site</a>
           </div>
         </div>
       </header>
       <main className="admin-shell">
-        <div className="section-header">
-          <h1 className="section-title">Applications</h1>
-          <p className="section-subtitle">Each Get Started submission is saved as <code>data/applications/&lt;id&gt;/application.json</code> with the resume beside it.</p>
-        </div>
         {listError ? <div className="form-alert">{listError}. Restart the dev server if this API is missing.</div> : null}
         <div className="admin-layout">
           <aside className="admin-list">
