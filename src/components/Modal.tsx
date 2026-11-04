@@ -1,257 +1,189 @@
-import { useState } from 'react';
-import { X, Check, ArrowRight, Upload, Briefcase, MapPin, User, Mail, DollarSign } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { ArrowLeft, ArrowRight, Check, X } from 'lucide-react';
+import ApplyStep from './apply/ApplySteps';
+import {
+  STEPS,
+  emptyDraft,
+  prepareSubmission,
+  validateStep,
+} from '../types/application';
 
 interface ModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-export default function Modal({ isOpen, onClose }: ModalProps) {
-  const [step, setStep] = useState<number>(1);
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    jobTitles: '',
-    salaryRange: '100k-140k',
-    workMode: 'remote',
-    location: '',
-    blacklist: '',
-    resumeName: ''
+function readFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Could not read the resume'));
+    reader.readAsDataURL(file);
   });
+}
+
+export default function Modal({ isOpen, onClose }: ModalProps) {
+  const [step, setStep] = useState(1);
+  const [draft, setDraft] = useState(emptyDraft);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [resumeFile, setResumeFile] = useState<File | null>(null);
+  const [passwordConfirm, setPasswordConfirm] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [applicationId, setApplicationId] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: 0 });
+  }, [step]);
+
+  useEffect(() => {
+    if (isOpen || !submitted) return;
+    setStep(1);
+    setDraft(emptyDraft());
+    setErrors({});
+    setResumeFile(null);
+    setPasswordConfirm('');
+    setShowPassword(false);
+    setSubmitError('');
+    setApplicationId('');
+    setSubmitted(false);
+  }, [isOpen, submitted]);
 
   if (!isOpen) return null;
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+  const advance = (event: FormEvent) => {
+    event.preventDefault();
+    const nextErrors = validateStep(step, draft, { resume: resumeFile, passwordConfirm });
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+    if (step === 1 && !draft.portal.email.trim()) {
+      setDraft((current) => ({
+        ...current,
+        portal: { ...current.portal, email: current.personal.email.trim() },
+      }));
+    }
+    setErrors({});
+    setStep((current) => current + 1);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      setFormData(prev => ({ ...prev, resumeName: e.target.files![0].name }));
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    const nextErrors = validateStep(6, draft, { resume: resumeFile, passwordConfirm });
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0 || !resumeFile) return;
+
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      const dataUrl = await readFile(resumeFile);
+      const response = await fetch('/api/applications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...prepareSubmission(draft),
+          resume: { fileName: resumeFile.name, dataUrl },
+        }),
+      });
+      const result = await response.json().catch(() => ({})) as { id?: string; error?: string };
+      if (!response.ok || !result.id) {
+        throw new Error(result.error || 'Could not save this application');
+      }
+      setApplicationId(result.id);
+      setSubmitted(true);
+      setStep(7);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Could not save this application');
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const nextStep = () => {
-    setStep(prev => prev + 1);
-  };
-
-  const prevStep = () => {
-    setStep(prev => prev - 1);
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setStep(4); // Success step
-  };
+  const stepMeta = STEPS[step - 1];
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={e => e.stopPropagation()}>
-        <button className="modal-close" onClick={onClose} aria-label="Close modal">
+      <div className="modal-content modal-form" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="apply-title">
+        <button type="button" className="modal-close" onClick={onClose} aria-label="Close">
           <X size={20} />
         </button>
 
-        {/* Progress Bar */}
-        {step < 4 && (
+        {step < 7 && stepMeta && (
           <div className="modal-progress-container">
-            <div className="modal-progress-bar" style={{ width: `${(step / 3) * 100}%` }}></div>
-            <div className="modal-steps-indicator">Step {step} of 3</div>
+            <div className="modal-progress-track">
+              <div className="modal-progress-bar" style={{ width: `${(step / STEPS.length) * 100}%` }} />
+            </div>
+            <div className="modal-steps-indicator">Step {step} of {STEPS.length} · {stepMeta.label}</div>
+            <div className="step-pills">
+              {STEPS.map((item) => (
+                <span key={item.id} className={item.id === step ? 'step-pill active' : item.id < step ? 'step-pill done' : 'step-pill'}>
+                  {item.label}
+                </span>
+              ))}
+            </div>
           </div>
         )}
 
-        {step === 1 && (
-          <form onSubmit={(e) => { e.preventDefault(); nextStep(); }}>
-            <h3 className="modal-title">Let's start with your contact info</h3>
-            <p className="modal-subtitle">We will use this to set up your job search profiles.</p>
-
-            <div className="form-group">
-              <label htmlFor="name"><User size={16} /> Full Name</label>
-              <input
-                type="text"
-                id="name"
-                name="name"
-                required
-                value={formData.name}
-                onChange={handleInputChange}
-                placeholder="John Doe"
+        <div className="modal-body" ref={bodyRef}>
+          {submitError ? <div className="form-alert">{submitError}</div> : null}
+          {step < 7 ? (
+            <form id="apply-step" noValidate onSubmit={step === 6 ? handleSubmit : advance}>
+              <ApplyStep
+                step={step}
+                draft={draft}
+                errors={errors}
+                resumeName={resumeFile?.name ?? ''}
+                passwordConfirm={passwordConfirm}
+                showPassword={showPassword}
+                onShowPassword={setShowPassword}
+                onPasswordConfirm={setPasswordConfirm}
+                onChange={(update) => setDraft((current) => update(current))}
+                onResume={setResumeFile}
               />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="email"><Mail size={16} /> Email Address</label>
-              <input
-                type="email"
-                id="email"
-                name="email"
-                required
-                value={formData.email}
-                onChange={handleInputChange}
-                placeholder="john@example.com"
-              />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="phone">Phone Number (Optional)</label>
-              <input
-                type="tel"
-                id="phone"
-                name="phone"
-                value={formData.phone}
-                onChange={handleInputChange}
-                placeholder="+1 (555) 000-0000"
-              />
-            </div>
-
-            <div className="modal-footer-buttons">
-              <div></div> {/* Empty div to push next button to the right */}
-              <button type="submit" className="btn btn-emerald flex-center gap-2">
-                Next <ArrowRight size={16} />
-              </button>
-            </div>
-          </form>
-        )}
-
-        {step === 2 && (
-          <form onSubmit={(e) => { e.preventDefault(); nextStep(); }}>
-            <h3 className="modal-title">What positions are you looking for?</h3>
-            <p className="modal-subtitle">We will scan jobs matching these target roles.</p>
-
-            <div className="form-group">
-              <label htmlFor="jobTitles"><Briefcase size={16} /> Target Job Titles</label>
-              <input
-                type="text"
-                id="jobTitles"
-                name="jobTitles"
-                required
-                value={formData.jobTitles}
-                onChange={handleInputChange}
-                placeholder="e.g. Frontend Engineer, Product Manager"
-              />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="salaryRange"><DollarSign size={16} /> Target Salary Range (USD)</label>
-              <select
-                id="salaryRange"
-                name="salaryRange"
-                value={formData.salaryRange}
-                onChange={handleInputChange}
-              >
-                <option value="60k-100k">$60,000 - $100,000</option>
-                <option value="100k-140k">$100,000 - $140,000</option>
-                <option value="140k-180k">$140,000 - $180,000</option>
-                <option value="180k+">$180,000+</option>
-              </select>
-            </div>
-
-            <div className="form-group">
-              <label>Upload Your Resume (PDF / Word)</label>
-              <div className="file-upload-area">
-                <input
-                  type="file"
-                  id="resume"
-                  accept=".pdf,.doc,.docx"
-                  onChange={handleFileChange}
-                  style={{ display: 'none' }}
-                  required={!formData.resumeName}
-                />
-                <label htmlFor="resume" className="file-upload-label">
-                  <Upload size={24} className="text-grey-light mb-2" />
-                  <span className="file-upload-text">
-                    {formData.resumeName ? formData.resumeName : "Click to select or drag resume file"}
-                  </span>
-                  <span className="file-upload-subtext">PDF, DOC, DOCX up to 5MB</span>
-                </label>
+            </form>
+          ) : (
+            <div className="success-step">
+              <div className="success-icon-wrapper">
+                <Check size={32} />
               </div>
+              <h3 className="modal-title" id="apply-title">Profile saved{draft.personal.firstName ? `, ${draft.personal.firstName}` : ''}</h3>
+              <p className="modal-subtitle">
+                Your answers are stored for the team that submits Workday, Greenhouse, and Lever applications. The resume is saved with the profile.
+              </p>
+              <div className="success-card">
+                <h4>What happens next</h4>
+                <ul>
+                  <li>Reference {applicationId}</li>
+                  <li>A specialist uses this profile, including visa, sponsorship, and portal login, to complete applications.</li>
+                  <li>You can close this window. Reopening the form starts a new profile.</li>
+                </ul>
+              </div>
+              <button type="button" onClick={onClose} className="btn btn-emerald w-full">Back to home</button>
             </div>
+          )}
+        </div>
 
-            <div className="modal-footer-buttons">
-              <button type="button" onClick={prevStep} className="btn btn-outline">
-                Back
+        {step < 7 && (
+          <div className="modal-footer-buttons">
+            {step > 1 ? (
+              <button type="button" className="btn btn-outline" onClick={() => { setErrors({}); setStep((current) => current - 1); }}>
+                <ArrowLeft size={16} /> Back
               </button>
-              <button type="submit" className="btn btn-emerald flex-center gap-2">
-                Next <ArrowRight size={16} />
-              </button>
-            </div>
-          </form>
-        )}
-
-        {step === 3 && (
-          <form onSubmit={handleSubmit}>
-            <h3 className="modal-title">Job preferences & restrictions</h3>
-            <p className="modal-subtitle">Help us filter out the noise and target the right places.</p>
-
-            <div className="form-group">
-              <label htmlFor="workMode"><MapPin size={16} /> Work Environment</label>
-              <select
-                id="workMode"
-                name="workMode"
-                value={formData.workMode}
-                onChange={handleInputChange}
-              >
-                <option value="remote">100% Remote</option>
-                <option value="hybrid">Hybrid (Local / Commutable)</option>
-                <option value="onsite">On-site Only</option>
-                <option value="any">Open to Any</option>
-              </select>
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="location">Preferred Locations</label>
-              <input
-                type="text"
-                id="location"
-                name="location"
-                value={formData.location}
-                onChange={handleInputChange}
-                placeholder="e.g. San Francisco, New York, or Remote (US)"
-              />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="blacklist">Blacklisted Companies / Keywords</label>
-              <input
-                type="text"
-                id="blacklist"
-                name="blacklist"
-                value={formData.blacklist}
-                onChange={handleInputChange}
-                placeholder="e.g. current employer, MLM, insurance sales"
-              />
-            </div>
-
-            <div className="modal-footer-buttons">
-              <button type="button" onClick={prevStep} className="btn btn-outline">
-                Back
-              </button>
-              <button type="submit" className="btn btn-emerald">
-                Submit & Start Matching
-              </button>
-            </div>
-          </form>
-        )}
-
-        {step === 4 && (
-          <div className="success-step">
-            <div className="success-icon-wrapper">
-              <Check size={32} />
-            </div>
-            <h3 className="modal-title">Awesome, {formData.name.split(' ')[0]}!</h3>
-            <p className="modal-subtitle">
-              Your profile has been created successfully. Our matching specialists are reviewing your resume (<b>{formData.resumeName}</b>) for <b>{formData.jobTitles}</b> positions.
-            </p>
-            <div className="success-card">
-              <h4>What happens next?</h4>
-              <ul>
-                <li> We'll review your profile and match you with initial jobs.</li>
-                <li> We will send a confirmation email to <b>{formData.email}</b> within 2 hours.</li>
-                <li> Once confirmed, we will begin submitting customized applications and uploading screenshot proofs.</li>
-              </ul>
-            </div>
-            <button onClick={onClose} className="btn btn-emerald w-full mt-4">
-              Go back to Home
+            ) : <span className="footer-spacer" />}
+            <button type="submit" form="apply-step" className="btn btn-emerald flex-center gap-2" disabled={submitting}>
+              {step === 6 ? (submitting ? 'Saving…' : 'Save application') : <>Next <ArrowRight size={16} /></>}
             </button>
           </div>
         )}

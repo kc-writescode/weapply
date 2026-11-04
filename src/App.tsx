@@ -6,8 +6,16 @@ import {
 import Calculator from './components/Calculator';
 import FAQ from './components/FAQ';
 import Modal from './components/Modal';
+import AdminDashboard from './components/AdminDashboard';
 
 export default function App() {
+  if (window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')) {
+    return <AdminDashboard />;
+  }
+  return <MarketingSite />;
+}
+
+function MarketingSite() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -265,6 +273,7 @@ export default function App() {
             <a href="#" onClick={(e) => { e.preventDefault(); handleOpenModal(); }} className="footer-link">Privacy Policy</a>
             <a href="#" onClick={(e) => { e.preventDefault(); handleOpenModal(); }} className="footer-link">Terms of Service</a>
             <a href="mailto:support@weapply.com" className="footer-link">Contact Support</a>
+            <a href="/admin" className="footer-link">Admin</a>
           </div>
         </div>
       </footer>
