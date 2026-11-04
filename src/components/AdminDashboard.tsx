@@ -108,7 +108,7 @@ function AdminLogin({ configured, onSuccess }: { configured: boolean; onSuccess:
               disabled={!configured || signingIn}
             />
           </div>
-          {!configured ? <p className="field-error">Set ADMIN_PASSWORD in .env, then restart the dev server.</p> : null}
+          {!configured ? <p className="field-error">Admin sign-in is not configured.</p> : null}
           {error ? <p className="field-error">{error}</p> : null}
           <button type="submit" className="btn btn-emerald w-full" disabled={!configured || signingIn || password.length === 0}>
             {signingIn ? 'Signing in…' : 'Sign in'}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, Check, X } from 'lucide-react';
 import ApplyStep from './apply/ApplySteps';
+import { discardApplication, uploadResume, type CreatedApplication } from '../lib/uploadResume';
 import {
   STEPS,
   emptyDraft,
@@ -12,15 +13,6 @@ import {
 interface ModalProps {
   isOpen: boolean;
   onClose: () => void;
-}
-
-function readFile(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Could not read the resume'));
-    reader.readAsDataURL(file);
-  });
 }
 
 export default function Modal({ isOpen, onClose }: ModalProps) {
@@ -87,24 +79,27 @@ export default function Modal({ isOpen, onClose }: ModalProps) {
 
     setSubmitting(true);
     setSubmitError('');
+    let created: CreatedApplication | null = null;
     try {
-      const dataUrl = await readFile(resumeFile);
       const response = await fetch('/api/applications', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...prepareSubmission(draft),
-          resume: { fileName: resumeFile.name, dataUrl },
+          resume: { fileName: resumeFile.name },
         }),
       });
-      const result = await response.json().catch(() => ({})) as { id?: string; error?: string };
-      if (!response.ok || !result.id) {
+      const result = await response.json().catch(() => ({})) as Partial<CreatedApplication> & { error?: string };
+      if (!response.ok || !result.id || !result.uploadToken || !result.resumeUpload) {
         throw new Error(result.error || 'Could not save this application');
       }
-      setApplicationId(result.id);
+      created = { id: result.id, uploadToken: result.uploadToken, resumeUpload: result.resumeUpload };
+      await uploadResume(resumeFile, created);
+      setApplicationId(created.id);
       setSubmitted(true);
       setStep(7);
     } catch (error) {
+      if (created) await discardApplication(created);
       setSubmitError(error instanceof Error ? error.message : 'Could not save this application');
     } finally {
       setSubmitting(false);
