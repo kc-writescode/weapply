@@ -25,7 +25,7 @@ function readRaw(req: IncomingMessage, limit: number): Promise<Uint8Array> {
 
 function applyLocalEnv(mode: string) {
   const env = loadEnv(mode, process.cwd(), '')
-  for (const key of ['ADMIN_PASSWORD', 'BLOB_READ_WRITE_TOKEN'] as const) {
+  for (const key of ['ADMIN_PASSWORD', 'MASTER_PASSWORD', 'BLOB_READ_WRITE_TOKEN'] as const) {
     if (env[key]) process.env[key] = env[key]
   }
 }
@@ -65,7 +65,7 @@ async function writeResponse(res: ServerResponse, response: Response) {
 function attach(middlewares: Connect.Server, mode: string) {
   middlewares.use((req, res, next) => {
     const url = req.url?.split('?')[0] ?? ''
-    if (!url.startsWith('/api/applications') && !url.startsWith('/api/admin') && url !== '/api/blob-upload') {
+    if (!url.startsWith('/api/applications') && !url.startsWith('/api/admin') && !url.startsWith('/api/master') && url !== '/api/blob-upload') {
       next()
       return
     }

@@ -237,6 +237,23 @@ export default function AdminDashboard() {
     URL.revokeObjectURL(url);
   };
 
+  const hideClient = async () => {
+    if (!record) return;
+    const response = await fetch(`/api/applications/${record.id}/hide`, { method: 'POST' });
+    const body = await response.json().catch(() => ({})) as { error?: string };
+    if (response.status === 401) {
+      setAuthed(false);
+      return;
+    }
+    if (!response.ok) throw new Error(body.error || 'Could not remove this client');
+    const removedId = record.id;
+    setApplications((current) => current.filter((item) => item.id !== removedId));
+    setRecord(null);
+    setSelectedId('');
+    setDetailError('');
+    window.history.pushState({}, '', '/admin');
+  };
+
   const logout = async () => {
     await fetch('/api/admin/logout', { method: 'POST' });
     setAuthed(false);
@@ -262,6 +279,7 @@ export default function AdminDashboard() {
         <div className="container">
           <a href="/" className="logo">weapply<span className="logo-dot"></span></a>
           <div className="nav-cta">
+            <a href="/master" className="nav-link">Backups</a>
             <button type="button" className="btn btn-outline btn-sm" onClick={() => { void logout(); }}>Log out</button>
             <a href="/" className="nav-link">Back to site</a>
           </div>
@@ -295,7 +313,13 @@ export default function AdminDashboard() {
             {!selectedId ? <p className="admin-empty">Select an application to read the saved answers.</p> : null}
             {loadingDetail ? <p className="admin-empty">Loading application…</p> : null}
             {detailError ? <div className="form-alert">{detailError}</div> : null}
-            {record && !loadingDetail ? <ApplicationDetail record={record} onDownload={downloadJson} /> : null}
+            {record && !loadingDetail ? (
+              <ApplicationDetail
+                record={record}
+                onDownload={downloadJson}
+                onRemove={hideClient}
+              />
+            ) : null}
           </section>
         </div>
       </main>
@@ -303,14 +327,32 @@ export default function AdminDashboard() {
   );
 }
 
-function ApplicationDetail({ record, onDownload }: { record: StoredApplication; onDownload: () => void }) {
-  const person = record.personal;
-  const auth = record.authorization;
-  const prefs = record.preferences;
+export function ApplicationDetail({
+  record,
+  onDownload,
+  onRemove,
+  resumeHref,
+}: {
+  record: StoredApplication
+  onDownload: () => void
+  onRemove?: () => Promise<void>
+  resumeHref?: string
+}) {
+  const person = record.personal ?? ({} as StoredApplication['personal']);
+  const auth = record.authorization ?? ({} as StoredApplication['authorization']);
+  const prefs = record.preferences ?? ({} as StoredApplication['preferences']);
+  const eeo = record.eeo ?? ({} as StoredApplication['eeo']);
+  const portal = record.portal ?? { email: '', password: '' };
+  const experience = record.experience ?? [];
+  const education = record.education ?? [];
+  const languages = record.languages ?? [];
+  const certifications = record.certifications ?? [];
+  const references = record.references ?? [];
+  const employmentTypes = prefs?.employmentTypes ?? [];
   return (
     <>
       <div className="admin-toolbar">
-        <a className="btn btn-outline btn-sm" href={`/api/applications/${record.id}/resume`}>Download resume</a>
+        <a className="btn btn-outline btn-sm" href={resumeHref ?? `/api/applications/${record.id}/resume`}>Download resume</a>
         <button type="button" className="btn btn-outline btn-sm" onClick={onDownload}>Download JSON</button>
       </div>
       <p className="admin-meta">Saved {formatWhen(record.submittedAt)} · data/applications/{record.id}/application.json</p>
@@ -332,8 +374,8 @@ function ApplicationDetail({ record, onDownload }: { record: StoredApplication; 
 
       <section className="admin-section">
         <h3>Portal login</h3>
-        <Rows items={[['Portal email', record.portal.email]]} />
-        <PasswordRow password={record.portal.password} />
+        <Rows items={[['Portal email', portal.email]]} />
+        <PasswordRow password={portal.password} />
       </section>
 
       <section className="admin-section">
@@ -366,7 +408,7 @@ function ApplicationDetail({ record, onDownload }: { record: StoredApplication; 
 
       <section className="admin-section">
         <h3>Experience</h3>
-        {record.experience.map((job) => (
+        {experience.map((job) => (
           <article className="admin-card" key={job.id}>
             <h4>{job.jobTitle} · {job.company}</h4>
             <p>{[job.location, job.startDate, job.current ? 'Present' : job.endDate].filter(Boolean).join(' · ')}</p>
@@ -374,7 +416,7 @@ function ApplicationDetail({ record, onDownload }: { record: StoredApplication; 
           </article>
         ))}
         <h4 className="form-section-label">Education</h4>
-        {record.education.map((school) => (
+        {education.map((school) => (
           <article className="admin-card" key={school.id}>
             <h4>{school.degree}{school.fieldOfStudy ? `, ${school.fieldOfStudy}` : ''} · {school.school}</h4>
             <p>{[school.startYear, school.endYear].filter(Boolean).join(' – ')}{school.gpa ? ` · GPA ${school.gpa}` : ''}</p>
@@ -384,10 +426,10 @@ function ApplicationDetail({ record, onDownload }: { record: StoredApplication; 
           ['Years of experience', prefs.yearsOfExperience],
           ['Skills', record.skills],
         ]} />
-        {record.languages.length > 0 ? (
-          <Rows items={record.languages.map((language) => [language.language || 'Language', [language.language, language.proficiency].filter(Boolean).join(' · ')] as [string, string])} />
+        {languages.length > 0 ? (
+          <Rows items={languages.map((language) => [language.language || 'Language', [language.language, language.proficiency].filter(Boolean).join(' · ')] as [string, string])} />
         ) : null}
-        {record.certifications.map((item) => (
+        {certifications.map((item) => (
           <article className="admin-card" key={item.id}>
             <h4>{item.name}</h4>
             <p>{[item.issuer, item.date].filter(Boolean).join(' · ')}</p>
@@ -399,7 +441,7 @@ function ApplicationDetail({ record, onDownload }: { record: StoredApplication; 
         <h3>Preferences</h3>
         <Rows items={[
           ['Target titles', prefs.targetTitles],
-          ['Employment type', prefs.employmentTypes.join(', ')],
+          ['Employment type', employmentTypes.join(', ')],
           ['Work mode', prefs.workMode],
           ['Desired salary', prefs.desiredSalary ? `$${Number(prefs.desiredSalary).toLocaleString()}` : ''],
           ['Minimum salary', prefs.minimumSalary ? `$${Number(prefs.minimumSalary).toLocaleString()}` : ''],
@@ -414,7 +456,7 @@ function ApplicationDetail({ record, onDownload }: { record: StoredApplication; 
           ['Skip', prefs.blacklist],
           ['Notes', prefs.notes],
         ]} />
-        {record.references.map((reference) => (
+        {references.map((reference) => (
           <article className="admin-card" key={reference.id}>
             <h4>{reference.name} · {reference.relationship}</h4>
             <p>{[reference.company, reference.email, reference.phone].filter(Boolean).join(' · ')}</p>
@@ -425,11 +467,11 @@ function ApplicationDetail({ record, onDownload }: { record: StoredApplication; 
       <section className="admin-section">
         <h3>Voluntary disclosures</h3>
         <Rows items={[
-          ['Gender', record.eeo.gender],
-          ['Hispanic or Latino', record.eeo.hispanicLatino],
-          ['Race / ethnicity', record.eeo.race],
-          ['Veteran status', record.eeo.veteran],
-          ['Disability', record.eeo.disability],
+          ['Gender', eeo.gender],
+          ['Hispanic or Latino', eeo.hispanicLatino],
+          ['Race / ethnicity', eeo.race],
+          ['Veteran status', eeo.veteran],
+          ['Disability', eeo.disability],
           ['Resume file', record.resumeFileName],
           ['Cover letter', record.coverLetter],
           ['Consent', record.consent ? 'Yes' : 'No'],
@@ -440,6 +482,52 @@ function ApplicationDetail({ record, onDownload }: { record: StoredApplication; 
         <summary>Application JSON</summary>
         <pre>{JSON.stringify(record, null, 2)}</pre>
       </details>
+
+      {onRemove ? (
+        <DeleteClient
+          name={[person.firstName, person.lastName].filter(Boolean).join(' ') || 'this client'}
+          onRemove={onRemove}
+        />
+      ) : null}
     </>
+  );
+}
+
+function DeleteClient({ name, onRemove }: { name: string; onRemove: () => Promise<void> }) {
+  const [confirming, setConfirming] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState('');
+
+  const remove = async () => {
+    setRemoving(true);
+    setError('');
+    try {
+      await onRemove();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not remove this client');
+      setRemoving(false);
+    }
+  };
+
+  return (
+    <section className="admin-section admin-delete">
+      <h3>Delete client</h3>
+      <p>Remove {name} from this list. The profile and resume stay saved for the master login.</p>
+      {error ? <div className="form-alert">{error}</div> : null}
+      {confirming ? (
+        <div className="admin-toolbar">
+          <button type="button" className="btn btn-danger btn-sm" disabled={removing} onClick={() => { void remove(); }}>
+            {removing ? 'Removing…' : 'Remove from list'}
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" disabled={removing} onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button type="button" className="btn btn-danger btn-sm" onClick={() => setConfirming(true)}>
+          Delete client
+        </button>
+      )}
+    </section>
   );
 }

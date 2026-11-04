@@ -1,11 +1,16 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
 export const ADMIN_COOKIE = 'weapply_admin'
+export const MASTER_COOKIE = 'weapply_master'
 const SESSION_SECONDS = 60 * 60 * 12
 const UPLOAD_SECONDS = 30 * 60
 
 export function adminPassword(): string {
   return (process.env.ADMIN_PASSWORD || '').trim()
+}
+
+export function masterPassword(): string {
+  return (process.env.MASTER_PASSWORD || '').trim()
 }
 
 function sessionKey(password: string): string {
@@ -40,9 +45,9 @@ export function readCookie(header: string | null, name: string): string | null {
   return null
 }
 
-export function hasValidSession(request: Request, password: string): boolean {
+export function hasValidSession(request: Request, password: string, cookieName = ADMIN_COOKIE): boolean {
   if (!password) return false
-  const token = readCookie(request.headers.get('cookie'), ADMIN_COOKIE)
+  const token = readCookie(request.headers.get('cookie'), cookieName)
   if (!token) return false
   const [expiresRaw, signature] = token.split('.')
   const expiresAt = Number(expiresRaw)
@@ -71,9 +76,9 @@ export function verifyUploadToken(password: string, id: string, token: string): 
   return safeEqual(signature, expected)
 }
 
-export function sessionCookie(token: string, maxAge: number, secure: boolean): string {
+export function sessionCookie(name: string, token: string, maxAge: number, secure: boolean): string {
   const parts = [
-    `${ADMIN_COOKIE}=${encodeURIComponent(token)}`,
+    `${name}=${encodeURIComponent(token)}`,
     'HttpOnly',
     'SameSite=Lax',
     'Path=/',

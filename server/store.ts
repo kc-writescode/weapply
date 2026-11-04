@@ -14,12 +14,14 @@ export interface ApplicationSummary {
   targetTitles: string
   location: string
   resumeFileName: string
+  hiddenAt?: string
 }
 
 export interface ApplicationRecord {
   id: string
   submittedAt: string
   resumeFileName: string
+  hiddenAt?: string
   personal?: {
     firstName?: string
     lastName?: string
@@ -69,6 +71,7 @@ function summaryFrom(record: ApplicationRecord): ApplicationSummary {
     targetTitles: record.preferences?.targetTitles ?? '',
     location: [personal.city, personal.state].filter(Boolean).join(', '),
     resumeFileName: record.resumeFileName ?? '',
+    hiddenAt: record.hiddenAt,
   }
 }
 
@@ -134,7 +137,8 @@ const store = {
     await fs.writeFile(path.join(dir, `resume${ext}`), bytes)
   },
 
-  async list(): Promise<ApplicationSummary[]> {
+  async list(scope: 'active' | 'hidden' = 'active'): Promise<ApplicationSummary[]> {
+    const include = (record: ApplicationRecord) => (scope === 'hidden') === Boolean(record.hiddenAt)
     if (usesBlob()) {
       const records: ApplicationSummary[] = []
       let cursor: string | undefined
@@ -145,7 +149,9 @@ const store = {
           const text = await readBlobText(blob.pathname)
           if (!text) return null
           try {
-            return summaryFrom(JSON.parse(text) as ApplicationRecord)
+            const record = JSON.parse(text) as ApplicationRecord
+            if (!include(record)) return null
+            return summaryFrom(record)
           } catch (error) {
             console.error(error)
             return null
@@ -167,7 +173,8 @@ const store = {
     }
     const records = await Promise.all(entries.filter(isApplicationId).map(async (id) => {
       const record = await store.readApplication(id)
-      return record ? summaryFrom(record) : null
+      if (!record || !include(record)) return null
+      return summaryFrom(record)
     }))
     return records.filter((entry) => entry !== null).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
   },

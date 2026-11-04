@@ -155,6 +155,7 @@ export interface ApplicationSummary {
   targetTitles: string
   location: string
   resumeFileName: string
+  hiddenAt?: string
 }
 
 export const STEPS = [

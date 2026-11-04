@@ -7,11 +7,12 @@ import Calculator from './components/Calculator';
 import FAQ from './components/FAQ';
 import Modal from './components/Modal';
 import AdminDashboard from './components/AdminDashboard';
+import MasterDashboard from './components/MasterDashboard';
 
 export default function App() {
-  if (window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')) {
-    return <AdminDashboard />;
-  }
+  const path = window.location.pathname;
+  if (path === '/master' || path.startsWith('/master/')) return <MasterDashboard />;
+  if (path === '/admin' || path.startsWith('/admin/')) return <AdminDashboard />;
   return <MarketingSite />;
 }
 

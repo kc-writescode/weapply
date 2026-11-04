@@ -2,8 +2,11 @@ import { handleUpload, type HandleUploadBody } from '@vercel/blob/client'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
+  ADMIN_COOKIE,
   adminPassword,
   hasValidSession,
+  MASTER_COOKIE,
+  masterPassword,
   passwordsMatch,
   requestIsSecure,
   sessionCookie,
@@ -118,15 +121,18 @@ async function route(request: Request): Promise<Response> {
     if (!passwordsMatch(submitted, password)) return json({ error: 'Incorrect password' }, 401)
     const expiresAt = Date.now() + sessionMaxAge * 1000
     return json({ ok: true }, 200, {
-      'Set-Cookie': sessionCookie(signSession(password, expiresAt), sessionMaxAge, requestIsSecure(request)),
+      'Set-Cookie': sessionCookie(ADMIN_COOKIE, signSession(password, expiresAt), sessionMaxAge, requestIsSecure(request)),
     })
   }
 
   if (method === 'POST' && pathname === '/api/admin/logout') {
     return json({ ok: true }, 200, {
-      'Set-Cookie': sessionCookie('', 0, requestIsSecure(request)),
+      'Set-Cookie': sessionCookie(ADMIN_COOKIE, '', 0, requestIsSecure(request)),
     })
   }
+
+  const masterResponse = await routeMaster(request, pathname, method)
+  if (masterResponse) return masterResponse
 
   if (method === 'POST' && pathname === '/api/blob-upload') {
     if (!usesBlob()) return json({ error: 'Resume upload is not available.' }, 404)
@@ -188,13 +194,26 @@ async function route(request: Request): Promise<Response> {
     return json({ applications })
   }
 
+  const hideMatch = pathname.match(/^\/api\/applications\/([^/]+)\/hide$/)
+  if (hideMatch && method === 'POST') {
+    if (!password || !hasValidSession(request, password)) return json({ error: 'Sign in required' }, 401)
+    const id = decodeURIComponent(hideMatch[1] ?? '')
+    if (!isApplicationId(id)) return json({ error: 'Application not found' }, 404)
+    const record = await applicationStore().readApplication(id)
+    if (!record) return json({ error: 'Application not found' }, 404)
+    if (!record.hiddenAt) {
+      await applicationStore().saveApplication({ ...record, hiddenAt: new Date().toISOString() })
+    }
+    return json({ ok: true })
+  }
+
   const resumeMatch = pathname.match(/^\/api\/applications\/([^/]+)\/resume$/)
   if (resumeMatch) {
     const id = decodeURIComponent(resumeMatch[1] ?? '')
     if (!isApplicationId(id)) return json({ error: 'Application not found' }, 404)
     if (method === 'GET') {
       const record = await applicationStore().readApplication(id)
-      if (!record) return json({ error: 'Application not found' }, 404)
+      if (!record || record.hiddenAt) return json({ error: 'Application not found' }, 404)
       const resume = await applicationStore().readResume(id, record.resumeFileName)
       if (!resume) return json({ error: 'Resume not found' }, 404)
       const headers = new Headers({
@@ -225,7 +244,7 @@ async function route(request: Request): Promise<Response> {
     if (!isApplicationId(id)) return json({ error: 'Application not found' }, 404)
     if (method === 'GET') {
       const record = await applicationStore().readApplication(id)
-      if (!record) return json({ error: 'Application not found' }, 404)
+      if (!record || record.hiddenAt) return json({ error: 'Application not found' }, 404)
       return json(record)
     }
     if (method === 'DELETE') {
@@ -266,6 +285,85 @@ async function route(request: Request): Promise<Response> {
       uploadToken: signUploadToken(password, id),
       resumeUpload: usesBlob() ? 'blob' : 'direct',
     }, 201)
+  }
+
+  return json({ error: 'Not found' }, 404)
+}
+
+function masterAllowed(request: Request): boolean {
+  const password = masterPassword()
+  return Boolean(password) && hasValidSession(request, password, MASTER_COOKIE)
+}
+
+async function resumeDownload(id: string, fileName: string): Promise<Response> {
+  const resume = await applicationStore().readResume(id, fileName)
+  if (!resume) return json({ error: 'Resume not found' }, 404)
+  return new Response(resume.body, {
+    status: 200,
+    headers: {
+      'Content-Type': resume.contentType,
+      'Content-Disposition': `attachment; filename="${resume.downloadName}"`,
+      'Cache-Control': 'no-store',
+    },
+  })
+}
+
+async function routeMaster(request: Request, pathname: string, method: string): Promise<Response | null> {
+  if (!pathname.startsWith('/api/master')) return null
+  const password = masterPassword()
+
+  if (method === 'GET' && pathname === '/api/master/session') {
+    return json({ ok: masterAllowed(request), configured: password.length > 0 })
+  }
+
+  if (method === 'POST' && pathname === '/api/master/login') {
+    if (!password) return json({ error: 'Master sign-in is not configured.' }, 503)
+    let submitted = ''
+    try {
+      const body = await readJson(request) as { password?: unknown }
+      submitted = typeof body.password === 'string' ? body.password : ''
+    } catch {
+      return json({ error: 'Invalid JSON' }, 400)
+    }
+    if (!passwordsMatch(submitted, password)) return json({ error: 'Incorrect password' }, 401)
+    const expiresAt = Date.now() + sessionMaxAge * 1000
+    return json({ ok: true }, 200, {
+      'Set-Cookie': sessionCookie(MASTER_COOKIE, signSession(password, expiresAt), sessionMaxAge, requestIsSecure(request)),
+    })
+  }
+
+  if (method === 'POST' && pathname === '/api/master/logout') {
+    return json({ ok: true }, 200, {
+      'Set-Cookie': sessionCookie(MASTER_COOKIE, '', 0, requestIsSecure(request)),
+    })
+  }
+
+  if (!masterAllowed(request)) return json({ error: 'Sign in required' }, 401)
+
+  if (method === 'GET' && pathname === '/api/master/backups') {
+    const backups = await applicationStore().list('hidden')
+    return json({ backups })
+  }
+
+  const resumeMatch = pathname.match(/^\/api\/master\/backups\/([^/]+)\/resume$/)
+  if (resumeMatch && method === 'GET') {
+    const id = decodeURIComponent(resumeMatch[1] ?? '')
+    const record = isApplicationId(id) ? await applicationStore().readApplication(id) : null
+    if (!record?.hiddenAt) return json({ error: 'Backup not found' }, 404)
+    return resumeDownload(id, record.resumeFileName)
+  }
+
+  const detailMatch = pathname.match(/^\/api\/master\/backups\/([^/]+)$/)
+  if (detailMatch) {
+    const id = decodeURIComponent(detailMatch[1] ?? '')
+    if (!isApplicationId(id)) return json({ error: 'Backup not found' }, 404)
+    const record = await applicationStore().readApplication(id)
+    if (!record?.hiddenAt) return json({ error: 'Backup not found' }, 404)
+    if (method === 'GET') return json(record)
+    if (method === 'DELETE') {
+      await applicationStore().deleteApplication(id, record.resumeFileName)
+      return json({ ok: true })
+    }
   }
 
   return json({ error: 'Not found' }, 404)

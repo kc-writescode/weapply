@@ -6,10 +6,14 @@ import path2 from "node:path";
 // server/auth.ts
 import { createHmac, timingSafeEqual } from "node:crypto";
 var ADMIN_COOKIE = "weapply_admin";
+var MASTER_COOKIE = "weapply_master";
 var SESSION_SECONDS = 60 * 60 * 12;
 var UPLOAD_SECONDS = 30 * 60;
 function adminPassword() {
   return (process.env.ADMIN_PASSWORD || "").trim();
+}
+function masterPassword() {
+  return (process.env.MASTER_PASSWORD || "").trim();
 }
 function sessionKey(password) {
   return createHmac("sha256", "weapply-admin-session").update(password).digest("hex");
@@ -38,9 +42,9 @@ function readCookie(header, name) {
   }
   return null;
 }
-function hasValidSession(request, password) {
+function hasValidSession(request, password, cookieName = ADMIN_COOKIE) {
   if (!password) return false;
-  const token = readCookie(request.headers.get("cookie"), ADMIN_COOKIE);
+  const token = readCookie(request.headers.get("cookie"), cookieName);
   if (!token) return false;
   const [expiresRaw, signature] = token.split(".");
   const expiresAt = Number(expiresRaw);
@@ -66,9 +70,9 @@ function verifyUploadToken(password, id, token) {
   const expected = createHmac("sha256", sessionKey(password)).update(`upload.${tokenId}.${expiresRaw}`).digest("base64url");
   return safeEqual(signature, expected);
 }
-function sessionCookie(token, maxAge, secure) {
+function sessionCookie(name, token, maxAge, secure) {
   const parts = [
-    `${ADMIN_COOKIE}=${encodeURIComponent(token)}`,
+    `${name}=${encodeURIComponent(token)}`,
     "HttpOnly",
     "SameSite=Lax",
     "Path=/",
@@ -122,7 +126,8 @@ function summaryFrom(record) {
     phone: personal.phone ?? "",
     targetTitles: record.preferences?.targetTitles ?? "",
     location: [personal.city, personal.state].filter(Boolean).join(", "),
-    resumeFileName: record.resumeFileName ?? ""
+    resumeFileName: record.resumeFileName ?? "",
+    hiddenAt: record.hiddenAt
   };
 }
 function applicationDir(id) {
@@ -181,7 +186,8 @@ var store = {
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, `resume${ext}`), bytes);
   },
-  async list() {
+  async list(scope = "active") {
+    const include = (record) => scope === "hidden" === Boolean(record.hiddenAt);
     if (usesBlob()) {
       const records2 = [];
       let cursor;
@@ -192,7 +198,9 @@ var store = {
           const text = await readBlobText(blob.pathname);
           if (!text) return null;
           try {
-            return summaryFrom(JSON.parse(text));
+            const record = JSON.parse(text);
+            if (!include(record)) return null;
+            return summaryFrom(record);
           } catch (error) {
             console.error(error);
             return null;
@@ -213,7 +221,8 @@ var store = {
     }
     const records = await Promise.all(entries.filter(isApplicationId).map(async (id) => {
       const record = await store.readApplication(id);
-      return record ? summaryFrom(record) : null;
+      if (!record || !include(record)) return null;
+      return summaryFrom(record);
     }));
     return records.filter((entry) => entry !== null).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
   },
@@ -356,14 +365,16 @@ async function route(request) {
     if (!passwordsMatch(submitted, password)) return json({ error: "Incorrect password" }, 401);
     const expiresAt = Date.now() + sessionMaxAge * 1e3;
     return json({ ok: true }, 200, {
-      "Set-Cookie": sessionCookie(signSession(password, expiresAt), sessionMaxAge, requestIsSecure(request))
+      "Set-Cookie": sessionCookie(ADMIN_COOKIE, signSession(password, expiresAt), sessionMaxAge, requestIsSecure(request))
     });
   }
   if (method === "POST" && pathname === "/api/admin/logout") {
     return json({ ok: true }, 200, {
-      "Set-Cookie": sessionCookie("", 0, requestIsSecure(request))
+      "Set-Cookie": sessionCookie(ADMIN_COOKIE, "", 0, requestIsSecure(request))
     });
   }
+  const masterResponse = await routeMaster(request, pathname, method);
+  if (masterResponse) return masterResponse;
   if (method === "POST" && pathname === "/api/blob-upload") {
     if (!usesBlob()) return json({ error: "Resume upload is not available." }, 404);
     let body;
@@ -421,13 +432,25 @@ async function route(request) {
     const applications = await applicationStore().list();
     return json({ applications });
   }
+  const hideMatch = pathname.match(/^\/api\/applications\/([^/]+)\/hide$/);
+  if (hideMatch && method === "POST") {
+    if (!password || !hasValidSession(request, password)) return json({ error: "Sign in required" }, 401);
+    const id = decodeURIComponent(hideMatch[1] ?? "");
+    if (!isApplicationId(id)) return json({ error: "Application not found" }, 404);
+    const record = await applicationStore().readApplication(id);
+    if (!record) return json({ error: "Application not found" }, 404);
+    if (!record.hiddenAt) {
+      await applicationStore().saveApplication({ ...record, hiddenAt: (/* @__PURE__ */ new Date()).toISOString() });
+    }
+    return json({ ok: true });
+  }
   const resumeMatch = pathname.match(/^\/api\/applications\/([^/]+)\/resume$/);
   if (resumeMatch) {
     const id = decodeURIComponent(resumeMatch[1] ?? "");
     if (!isApplicationId(id)) return json({ error: "Application not found" }, 404);
     if (method === "GET") {
       const record = await applicationStore().readApplication(id);
-      if (!record) return json({ error: "Application not found" }, 404);
+      if (!record || record.hiddenAt) return json({ error: "Application not found" }, 404);
       const resume = await applicationStore().readResume(id, record.resumeFileName);
       if (!resume) return json({ error: "Resume not found" }, 404);
       const headers = new Headers({
@@ -457,7 +480,7 @@ async function route(request) {
     if (!isApplicationId(id)) return json({ error: "Application not found" }, 404);
     if (method === "GET") {
       const record = await applicationStore().readApplication(id);
-      if (!record) return json({ error: "Application not found" }, 404);
+      if (!record || record.hiddenAt) return json({ error: "Application not found" }, 404);
       return json(record);
     }
     if (method === "DELETE") {
@@ -496,6 +519,74 @@ async function route(request) {
       uploadToken: signUploadToken(password, id),
       resumeUpload: usesBlob() ? "blob" : "direct"
     }, 201);
+  }
+  return json({ error: "Not found" }, 404);
+}
+function masterAllowed(request) {
+  const password = masterPassword();
+  return Boolean(password) && hasValidSession(request, password, MASTER_COOKIE);
+}
+async function resumeDownload(id, fileName) {
+  const resume = await applicationStore().readResume(id, fileName);
+  if (!resume) return json({ error: "Resume not found" }, 404);
+  return new Response(resume.body, {
+    status: 200,
+    headers: {
+      "Content-Type": resume.contentType,
+      "Content-Disposition": `attachment; filename="${resume.downloadName}"`,
+      "Cache-Control": "no-store"
+    }
+  });
+}
+async function routeMaster(request, pathname, method) {
+  if (!pathname.startsWith("/api/master")) return null;
+  const password = masterPassword();
+  if (method === "GET" && pathname === "/api/master/session") {
+    return json({ ok: masterAllowed(request), configured: password.length > 0 });
+  }
+  if (method === "POST" && pathname === "/api/master/login") {
+    if (!password) return json({ error: "Master sign-in is not configured." }, 503);
+    let submitted = "";
+    try {
+      const body = await readJson(request);
+      submitted = typeof body.password === "string" ? body.password : "";
+    } catch {
+      return json({ error: "Invalid JSON" }, 400);
+    }
+    if (!passwordsMatch(submitted, password)) return json({ error: "Incorrect password" }, 401);
+    const expiresAt = Date.now() + sessionMaxAge * 1e3;
+    return json({ ok: true }, 200, {
+      "Set-Cookie": sessionCookie(MASTER_COOKIE, signSession(password, expiresAt), sessionMaxAge, requestIsSecure(request))
+    });
+  }
+  if (method === "POST" && pathname === "/api/master/logout") {
+    return json({ ok: true }, 200, {
+      "Set-Cookie": sessionCookie(MASTER_COOKIE, "", 0, requestIsSecure(request))
+    });
+  }
+  if (!masterAllowed(request)) return json({ error: "Sign in required" }, 401);
+  if (method === "GET" && pathname === "/api/master/backups") {
+    const backups = await applicationStore().list("hidden");
+    return json({ backups });
+  }
+  const resumeMatch = pathname.match(/^\/api\/master\/backups\/([^/]+)\/resume$/);
+  if (resumeMatch && method === "GET") {
+    const id = decodeURIComponent(resumeMatch[1] ?? "");
+    const record = isApplicationId(id) ? await applicationStore().readApplication(id) : null;
+    if (!record?.hiddenAt) return json({ error: "Backup not found" }, 404);
+    return resumeDownload(id, record.resumeFileName);
+  }
+  const detailMatch = pathname.match(/^\/api\/master\/backups\/([^/]+)$/);
+  if (detailMatch) {
+    const id = decodeURIComponent(detailMatch[1] ?? "");
+    if (!isApplicationId(id)) return json({ error: "Backup not found" }, 404);
+    const record = await applicationStore().readApplication(id);
+    if (!record?.hiddenAt) return json({ error: "Backup not found" }, 404);
+    if (method === "GET") return json(record);
+    if (method === "DELETE") {
+      await applicationStore().deleteApplication(id, record.resumeFileName);
+      return json({ ok: true });
+    }
   }
   return json({ error: "Not found" }, 404);
 }
